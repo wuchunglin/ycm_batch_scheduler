@@ -1,6 +1,7 @@
 //! 狀態初始化、資料重新載入與選取邏輯
 
 use super::*;
+use super::helpers::DigitKind;
 use chrono::Datelike;
 
 impl BatchSchedulerApp {
@@ -21,9 +22,7 @@ impl BatchSchedulerApp {
                     }),
                 repo.get_config("target_url")
                     .unwrap_or(None)
-                    .unwrap_or_else(|| {
-                        "https://www.nat.fia.gov.tw/ycm/jobExecute/unRegular/getSysData".to_string()
-                    }),
+                    .unwrap_or_else(|| YCM_URL_PROD.to_string()),
                 repo.get_config("default_pin")
                     .unwrap_or(None)
                     .unwrap_or_default(),
@@ -85,19 +84,23 @@ impl BatchSchedulerApp {
             new_group_desc_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("群組說明")),
             exec_entries: Vec::new(),
+            exec_all_time_input: Self::digit_input(window, cx, DigitKind::Time, "HH:MM", DEFAULT_EXE_TIME),
             exec_pick_group: None,
             exec_pick_program: None,
             exec_year: Some(115),
-            exec_range_start_input: cx
-                .new(|cx| InputState::new(window, cx).placeholder("YYY/MM/DD")),
-            exec_range_end_input: cx
-                .new(|cx| InputState::new(window, cx).placeholder("YYY/MM/DD")),
+            exec_range_start_input: Self::digit_input(window, cx, DigitKind::Date, "YYY/MM/DD", ""),
+            exec_range_end_input: Self::digit_input(window, cx, DigitKind::Date, "YYY/MM/DD", ""),
             exec_date_mode: 3,
-            exec_monthly_input: cx
-                .new(|cx| InputState::new(window, cx).placeholder("每月日期")),
+            exec_monthly_input: Self::digit_input(window, cx, DigitKind::Days, "每月日期", ""),
             exec_weekdays: [false; 7],
             exec_preview_date_idx: 0,
             exec_preview_overview: false,
+            exec_tabs_scroll: ScrollHandle::new(),
+            exec_log_scroll: ScrollHandle::new(),
+            sx_group_scroll: ScrollHandle::new(),
+            sx_prog_scroll: ScrollHandle::new(),
+            prog_table_scroll: ScrollHandle::new(),
+            exec_log_seen: std::cell::Cell::new(0),
             exec_reviewed: HashSet::new(),
             exec_console_mode: false,
             exec_run_dates: Vec::new(),
@@ -110,10 +113,12 @@ impl BatchSchedulerApp {
             exec_param_dirty: true,
             exec_param_overrides: HashMap::new(),
             exec_specific_inputs: (0..5)
-                .map(|_| {
-                    cx.new(|cx| InputState::new(window, cx).placeholder("YYY/MM/DD"))
-                })
+                .map(|_| Self::digit_input(window, cx, DigitKind::Date, "YYY/MM/DD", ""))
                 .collect(),
+            gs_name_input: cx.new(|cx| InputState::new(window, cx).placeholder("群組名稱")),
+            gs_desc_input: cx.new(|cx| InputState::new(window, cx).placeholder("群組說明")),
+            gs_head_group: None,
+            gs_all_time_input: Self::digit_input(window, cx, DigitKind::Time, "HH:MM", DEFAULT_EXE_TIME),
             gs_selected_program: None,
             gs_edits: Vec::new(),
             gs_edits_group: None,
@@ -215,11 +220,8 @@ impl BatchSchedulerApp {
                     .placeholder("msedge.exe 路徑")
                     .default_value(edge_path)
             }),
-            cfg_target_url_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("YCM 目標網址")
-                    .default_value(target_url)
-            }),
+            // 只有明確存成測試機網址才選測試機；其餘（含未設定、舊的自訂網址）一律預設正式機
+            cfg_use_test: target_url.trim() == YCM_URL_TEST,
             cfg_pin_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("預設 PIN 碼")
@@ -297,6 +299,7 @@ impl BatchSchedulerApp {
         self.selected_group = selected_group;
         self.group_items = items;
         self.sync_gs_edits(window, cx);
+        self.sync_gs_head(window, cx);
 
         if let Some(ref g) = self.selected_group {
             if let Ok(rule) = serde_json::from_str::<ScheduleRule>(&g.schedule_rule_json) {
@@ -341,11 +344,7 @@ impl BatchSchedulerApp {
                 continue;
             }
             let time = it.expect_exe_time.clone();
-            let time_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("HH:MM")
-                    .default_value(time)
-            });
+            let time_input = Self::digit_input(window, cx, DigitKind::Time, "HH:MM", &time);
             edits.push(GsItemEdit {
                 item_id,
                 time_input,
@@ -357,9 +356,35 @@ impl BatchSchedulerApp {
         self.gs_edits_group = gid;
     }
 
+    /// 目前群組換了（或要求重新帶入）時，把群組名稱 / 說明帶入編輯框；
+    /// 同一個群組重新載入時保留使用者尚未儲存的輸入。
+    pub(super) fn sync_gs_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gid = self.selected_group.as_ref().and_then(|g| g.id);
+        if gid == self.gs_head_group {
+            return;
+        }
+        let (name, desc) = self
+            .selected_group
+            .as_ref()
+            .map(|g| (g.group_name.clone(), g.description.clone()))
+            .unwrap_or_default();
+        self.gs_name_input
+            .update(cx, |s, cx| s.set_value(name, window, cx));
+        self.gs_desc_input
+            .update(cx, |s, cx| s.set_value(desc, window, cx));
+        self.gs_head_group = gid;
+    }
+
     /// 群組內批次程式是否有尚未儲存的變更
     pub(super) fn gs_dirty(&self, cx: &gpui::App) -> bool {
-        self.gs_edits.iter().any(|e| {
+        let head_dirty = self.selected_group.as_ref().map_or(false, |g| {
+            g.id.is_some()
+                && g.id == self.gs_head_group
+                && (self.gs_name_input.read(cx).value().trim() != g.group_name.trim()
+                    || self.gs_desc_input.read(cx).value().trim() != g.description.trim())
+        });
+        head_dirty
+            || self.gs_edits.iter().any(|e| {
             self.group_items
                 .iter()
                 .find(|i| i.id == Some(e.item_id))
@@ -368,7 +393,7 @@ impl BatchSchedulerApp {
                         || e.link_prev != it.link_prev_sn
                         || e.req_email != it.req_email
                 })
-        })
+            })
     }
 
     /// 要求切換頁籤：若正在群組設定頁且有未儲存的變更，先跳出確認視窗
@@ -389,6 +414,8 @@ impl BatchSchedulerApp {
         if self.active_tab == NavTab::GroupSetup {
             self.gs_edits.clear();
             self.gs_edits_group = None;
+            // 放棄尚未儲存的群組名稱 / 說明修改，下次進入重新帶入
+            self.gs_head_group = None;
         }
         self.leave_prompt = None;
         self.exec_console_mode = false;

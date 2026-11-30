@@ -44,7 +44,7 @@ impl BatchSchedulerApp {
                     .child("群組設定"),
             );
 
-        let Some(group) = self.selected_group.as_ref() else {
+        let Some(_) = self.selected_group.as_ref() else {
             // 尚未建立群組：先輸入群組名稱
             return root
                 .child(
@@ -87,20 +87,38 @@ impl BatchSchedulerApp {
                 .into_any_element();
         };
 
-        // ---- 目前群組 ----
-        let mut head = card().child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("目前群組：{}", group.group_name)),
-        );
-        if !group.description.is_empty() {
-            head = head.child(
-                div()
-                    .text_xs()
-                    .text_color(MUTED_FOREGROUND)
-                    .child(group.description.clone()),
+        // ---- 目前群組（名稱 / 說明可直接修改，按「儲存變更」寫入） ----
+        let head_dirty_now = self.gs_dirty(cx);
+        let head = card()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("目前群組"))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(240.))
+                            .min_w(px(160.))
+                            .child(Input::new(&self.gs_name_input)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .child(Input::new(&self.gs_desc_input)),
+                    )
+                    .child(
+                        Button::new("gs-save-head")
+                            .primary()
+                            .label("儲存變更")
+                            .disabled(!head_dirty_now)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.save_group_item_changes(window, cx);
+                            })),
+                    ),
             );
-        }
         root = root.child(head);
 
         // ---- 新增批次程式到群組 ----
@@ -367,13 +385,39 @@ impl BatchSchedulerApp {
                                 }),
                         )
                         .child(
-                            Button::new("gs-save-changes")
-                                .primary()
-                                .label("儲存變更")
-                                .disabled(!dirty)
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.save_group_item_changes(window, cx);
-                                })),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .flex_wrap()
+                                // 一次設定全部預計執行時間
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .text_color(MUTED_FOREGROUND)
+                                        .child("全部預計執行時間"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(80.))
+                                        .text_size(px(14.))
+                                        .child(Input::new(&self.gs_all_time_input)),
+                                )
+                                .child(
+                                    Button::new("gs-apply-all-time")
+                                        .label("套用全部")
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            this.apply_all_gs_times(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("gs-save-changes")
+                                        .primary()
+                                        .label("儲存變更")
+                                        .disabled(!dirty)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            this.save_group_item_changes(window, cx);
+                                        })),
+                                ),
                         ),
                 )
                 .child(step_rows),

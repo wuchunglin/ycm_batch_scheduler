@@ -720,6 +720,8 @@ impl BatchSchedulerApp {
                         .w(px(260.))
                         .max_h(px(240.))
                         .overflow_y_scroll()
+                        // 下拉選單捲動時不連動捲整個畫面
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                         .p_1()
                         .gap_0p5()
                         .bg(CARD)
@@ -1046,6 +1048,16 @@ impl BatchSchedulerApp {
                     .w_full()
                     .max_h(px(240.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.prog_table_scroll)
+                    // 清單本身可捲動時，滾輪只捲清單（到頂 / 到底就停住），不連動捲整個畫面
+                    .on_scroll_wheel({
+                        let h = self.prog_table_scroll.clone();
+                        move |_, _, cx| {
+                            if h.max_offset().height > px(0.) {
+                                cx.stop_propagation();
+                            }
+                        }
+                    })
                     .bg(CARD)
                     .p_2()
                     .rounded_lg()

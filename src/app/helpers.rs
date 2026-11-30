@@ -2,15 +2,116 @@
 
 use super::*;
 
-/// 解析 HH:MM（容許 9:30），回傳標準化的 "09:30"
+/// 嚴格檢查 HH:MM（兩位數時、兩位數分，00:00～23:59），格式正確回傳 "09:30"，否則回傳 None。
+/// 不接受 "9:30"、"0930"、"09:3"、"24:00"、"12:60" 等。
 pub(super) fn parse_hhmm(raw: &str) -> Option<String> {
-    let (h, m) = raw.trim().split_once(':')?;
-    let h: u32 = h.trim().parse().ok()?;
-    let m: u32 = m.trim().parse().ok()?;
+    let t = raw.trim();
+    let b = t.as_bytes();
+    if b.len() != 5 || b[2] != b':' {
+        return None;
+    }
+    if !(b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[3].is_ascii_digit() && b[4].is_ascii_digit()) {
+        return None;
+    }
+    let h: u32 = t[0..2].parse().ok()?;
+    let m: u32 = t[3..5].parse().ok()?;
     if h < 24 && m < 60 {
         Some(format!("{:02}:{:02}", h, m))
     } else {
         None
+    }
+}
+
+// ---------------- 數字限定輸入（自動帶出分隔符號） ----------------
+
+/// 限定只能輸入數字的欄位種類
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DigitKind {
+    /// 時間：只能輸入數字，自動帶出 ":" → HH:MM
+    Time,
+    /// 日期：只能輸入數字，自動帶出 "/" → YYY/MM/DD
+    Date,
+    /// 每月日期：只能輸入數字（多個日期以逗號分隔，如 1,15）
+    Days,
+}
+
+impl DigitKind {
+    /// 輸入框允許出現的字元（數字 + 該欄位的分隔符號）；其他字元一律擋掉
+    fn allows(self, text: &str) -> bool {
+        text.chars().all(|c| {
+            c.is_ascii_digit()
+                || match self {
+                    DigitKind::Time => c == ':',
+                    DigitKind::Date => c == '/',
+                    DigitKind::Days => c == ',',
+                }
+        })
+    }
+
+    /// 只取數字重新排版，並自動帶出分隔符號（輸入下一碼時才帶出，退格不會被分隔符號卡住）
+    pub(super) fn format(self, raw: &str) -> String {
+        match self {
+            DigitKind::Time => {
+                let d: String = raw.chars().filter(|c| c.is_ascii_digit()).take(4).collect();
+                if d.len() > 2 {
+                    format!("{}:{}", &d[..2], &d[2..])
+                } else {
+                    d
+                }
+            }
+            DigitKind::Date => {
+                let d: String = raw.chars().filter(|c| c.is_ascii_digit()).take(7).collect();
+                if d.len() > 5 {
+                    format!("{}/{}/{}", &d[..3], &d[3..5], &d[5..])
+                } else if d.len() > 3 {
+                    format!("{}/{}", &d[..3], &d[3..])
+                } else {
+                    d
+                }
+            }
+            DigitKind::Days => {
+                // 數字與逗號；不可開頭是逗號、不可連續逗號
+                let mut out = String::new();
+                for c in raw.chars() {
+                    if c.is_ascii_digit() {
+                        out.push(c);
+                    } else if c == ',' && !out.is_empty() && !out.ends_with(',') {
+                        out.push(c);
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
+impl BatchSchedulerApp {
+    /// 建立「只能輸入數字」的輸入框：擋掉非數字字元，輸入時自動排成 HH:MM / YYY/MM/DD
+    pub(super) fn digit_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        kind: DigitKind,
+        placeholder: &'static str,
+        default: &str,
+    ) -> Entity<InputState> {
+        let default = kind.format(default);
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .validate(move |t, _| kind.allows(t))
+                .default_value(default)
+        });
+        cx.subscribe_in(&state, window, move |_, st, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let cur = st.read(cx).value().to_string();
+                let fmt = kind.format(&cur);
+                if fmt != cur {
+                    st.update(cx, |s, cx| s.set_value(fmt, window, cx));
+                }
+            }
+        })
+        .detach();
+        state
     }
 }
 

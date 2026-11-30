@@ -22,7 +22,7 @@ use std::time::Duration;
 use chrono::Local;
 use gpui::{
     div, px, AppContext, AsyncApp, AsyncWindowContext, ClickEvent, Context, Entity,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    FocusHandle, FontWeight, InteractiveElement, ScrollHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
     WeakEntity, Window,
 };
@@ -31,7 +31,7 @@ use gpui_component::{
     Sizable,
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     notification::Notification,
     tag::Tag,
     v_flex, Disableable, Root, WindowExt,
@@ -124,6 +124,15 @@ struct ExecEntry {
 pub(crate) fn is_custom_default(d: &DefaultValue) -> bool {
     d.rule_code == "CUSTOM_TEMPLATE" && d.name.starts_with("自訂：")
 }
+
+/// 新增批次程式（加入群組 / 加入執行清單）時，預計執行時間的預設值
+pub(crate) const DEFAULT_EXE_TIME: &str = "00:00";
+
+/// YCM 目標網址：正式機（預設）與測試機
+pub(crate) const YCM_URL_PROD: &str =
+    "https://www.nat.fia.gov.tw/ycm/jobExecute/unRegular/getSysData";
+pub(crate) const YCM_URL_TEST: &str =
+    "https://www.nattest.fia.gov.tw/ycm/jobExecute/unRegular/getSysData";
 
 const RULE_CODES: &[&str] = &[
     "E1",
@@ -222,6 +231,13 @@ pub struct BatchSchedulerApp {
     tester_expr_input: Entity<InputState>,
 
     // --- Group Setup (新增批次到群組) State ---
+    /// 目前群組的名稱 / 說明編輯框（建立後仍可修改，按「儲存變更」寫入）
+    gs_name_input: Entity<InputState>,
+    gs_desc_input: Entity<InputState>,
+    /// gs_name_input / gs_desc_input 目前對應的群組 id（切換群組時重新帶入）
+    gs_head_group: Option<i64>,
+    /// 「群組內的批次程式」標題列：一次設定全部預計執行時間的輸入框
+    gs_all_time_input: Entity<InputState>,
     gs_selected_program: Option<i64>,
     /// 群組內每個批次程式可編輯的欄位（預計執行時間 / 前置工作序號 / 發送mail通知），按「儲存變更」才寫入資料庫
     gs_edits: Vec<GsItemEdit>,
@@ -232,6 +248,8 @@ pub struct BatchSchedulerApp {
 
     // --- 執行清單 (排程設定及執行頁) ---
     exec_entries: Vec<ExecEntry>,
+    /// 「執行清單」標題列：一次設定全部預計執行時間的輸入框
+    exec_all_time_input: Entity<InputState>,
     /// 群組清單 / 批次程式清單目前點選（反白）的列，供標題列「加入執行清單」使用
     exec_pick_group: Option<i64>,
     exec_pick_program: Option<i64>,
@@ -249,6 +267,17 @@ pub struct BatchSchedulerApp {
     exec_preview_date_idx: usize,
     /// 預覽頁是否停在「總覽」頁籤
     exec_preview_overview: bool,
+    /// 預覽頁日期頁籤列的捲動狀態（◀ ▶ 切換時讓目前頁籤自動捲進可視範圍）
+    exec_tabs_scroll: ScrollHandle,
+    /// 執行主控台日誌區的捲動狀態：有新日誌時自動捲到最底
+    exec_log_scroll: ScrollHandle,
+    /// 排程設定及執行頁：群組清單 / 批次程式清單的捲動狀態（判斷清單本身能不能捲，避免連動捲動整個畫面）
+    sx_group_scroll: ScrollHandle,
+    sx_prog_scroll: ScrollHandle,
+    /// 批次程式新增頁：工作代號清單的捲動狀態
+    prog_table_scroll: ScrollHandle,
+    /// 上次已顯示的日誌行數（行數變多才自動捲到底，不影響使用者往上翻）
+    exec_log_seen: std::cell::Cell<usize>,
     /// 已檢視過的排程日期（索引）；全部檢視後才能「開始執行」
     exec_reviewed: HashSet<usize>,
     /// 執行主控台模式（按「開始執行」後顯示，直到使用者返回）
@@ -291,7 +320,8 @@ pub struct BatchSchedulerApp {
 
     // --- Settings & Variables State ---
     cfg_edge_path_input: Entity<InputState>,
-    cfg_target_url_input: Entity<InputState>,
+    /// YCM 目標環境：false = 正式機（預設）、true = 測試機
+    cfg_use_test: bool,
     cfg_pin_input: Entity<InputState>,
     cfg_screenshot_dir_input: Entity<InputState>,
     cfg_timeout_input: Entity<InputState>,

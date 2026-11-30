@@ -89,7 +89,7 @@ impl BatchSchedulerApp {
     pub(super) fn build_runner_config(&self, cx: &Context<Self>) -> BrowserRunnerConfig {
         BrowserRunnerConfig {
             edge_path: self.cfg_edge_path_input.read(cx).value().trim().to_string(),
-            target_url: self.cfg_target_url_input.read(cx).value().trim().to_string(),
+            target_url: self.target_url().to_string(),
             pin: self.cfg_pin_input.read(cx).value().trim().to_string(),
             screenshot_dir: self
                 .cfg_screenshot_dir_input

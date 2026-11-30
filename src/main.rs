@@ -40,7 +40,9 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            // 啟動即最大化：畫面高度拉到最大，表格捲動才不會因為高度不足而跳動；
+            // 還原視窗時回到 1280x840
+            window_bounds: Some(WindowBounds::Maximized(Bounds::centered(
                 None,
                 size(px(1280.), px(840.)),
                 cx,

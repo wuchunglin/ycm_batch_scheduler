@@ -45,14 +45,45 @@ impl BatchSchedulerApp {
         cx.notify();
     }
 
-    /// 日期輸入框 + 右側日曆 icon；點 icon 展開日曆，點日期即回填
+    /// 選了固定年度時，關閉「時間區間」起訖日期的日曆（欄位被 disable 後不該再開著）
+    pub(super) fn close_range_calendar(&mut self) {
+        if matches!(
+            self.exec_cal_open,
+            Some(CalTarget::RangeStart) | Some(CalTarget::RangeEnd)
+        ) {
+            self.exec_cal_open = None;
+        }
+    }
+
+    /// 日期輸入框 + 右側日曆 icon；點 icon 展開日曆，點日期即回填。
+    /// disabled = true：輸入框反灰不可輸入，日曆 icon 也不可點。
     pub(super) fn render_date_field(
         &self,
         t: CalTarget,
         st: &Entity<InputState>,
+        disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = format!("{t:?}");
+        if disabled {
+            return div()
+                .relative()
+                .w(px(150.))
+                .text_size(px(14.))
+                .child(Input::new(st).disabled(true))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(px(6.))
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .opacity(0.35)
+                        .child(div().w(px(24.)).text_size(px(14.)).child("📅")),
+                )
+                .into_any_element();
+        }
         let open = self.exec_cal_open == Some(t);
 
         let trigger = div()

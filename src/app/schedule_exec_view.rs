@@ -30,7 +30,13 @@ impl BatchSchedulerApp {
             .w_full()
             .max_h(px(360.))
             .overflow_y_scroll()
+            .track_scroll(&self.sx_group_scroll)
             .gap_2();
+        // 清單本身有捲動範圍時，滾輪只捲清單（到頂 / 到底就停住），不再連動捲整個畫面；
+        // 清單內容沒超出高度時不攔截，滾輪照常捲整個畫面
+        if self.sx_group_scroll.max_offset().height > px(0.) {
+            group_rows = group_rows.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+        }
         if self.groups.is_empty() {
             group_rows = group_rows.child(
                 div()
@@ -57,18 +63,29 @@ impl BatchSchedulerApp {
                     .collect::<Vec<_>>()
                     .join("  →  ")
             };
+            // 群組清單顯示「群組名稱」（說明文字放在名稱旁邊，淡色）
             let mut info = v_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
                 .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::BOLD)
+                    h_flex()
+                        .gap_2()
+                        .items_baseline()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(g.group_name.clone()),
+                        )
                         .child(if g.description.is_empty() {
-                            g.group_name.clone()
+                            div().into_any_element()
                         } else {
-                            g.description.clone()
+                            div()
+                                .text_size(px(13.))
+                                .text_color(MUTED_FOREGROUND)
+                                .child(g.description.clone())
+                                .into_any_element()
                         }),
                 );
             info = info.child(div().text_size(px(14.)).text_color(MUTED_FOREGROUND).child(summary));
@@ -118,13 +135,16 @@ impl BatchSchedulerApp {
                             ),
                     )
                     .child(
+                        // 用 info（藍色）與系統主色（綠色）區隔，避免「設定群組」鍵和背景太相近
                         Button::new(SharedString::from(format!("sx-edit-{gid}")))
                             .small()
+                            .info()
                             .label("設定群組")
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.selected_group = Some(g_edit.clone());
                                 this.gs_edits.clear();
                                 this.gs_edits_group = None;
+                                this.gs_head_group = None;
                                 this.reload_groups(window, cx);
                                 this.active_tab = NavTab::GroupSetup;
                                 cx.notify();
@@ -156,7 +176,11 @@ impl BatchSchedulerApp {
             .w_full()
             .max_h(px(200.))
             .overflow_y_scroll()
+            .track_scroll(&self.sx_prog_scroll)
             .gap_1();
+        if self.sx_prog_scroll.max_offset().height > px(0.) {
+            prog_rows = prog_rows.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+        }
         if self.programs.is_empty() {
             prog_rows = prog_rows.child(
                 div()
@@ -458,11 +482,7 @@ impl BatchSchedulerApp {
             )
             .child(
                 card()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("執行清單（{}）", self.exec_entries.len())),
-                    )
+                    .child(self.render_exec_list_header(cx))
                     .child(exec_rows)
                     .child(self.render_exec_schedule_form(cx))
                     .child(
@@ -476,6 +496,10 @@ impl BatchSchedulerApp {
                                             Notification::warning("執行清單是空的，請先雙擊或按「加入執行清單」加入群組或批次程式"),
                                             cx,
                                         );
+                                        return;
+                                    }
+                                    // 預計執行時間必須是 HH:MM，格式錯誤不可進入下一步
+                                    if !this.validate_exec_times(window, cx) {
                                         return;
                                     }
                                     if let Some(bad) = this
@@ -500,6 +524,7 @@ impl BatchSchedulerApp {
                                     // 進入預覽：檢視狀態重置，必須重新檢視每個日期
                                     this.exec_preview_date_idx = 0;
                                     this.exec_preview_overview = false;
+                                    this.exec_tabs_scroll.set_offset(gpui::point(px(0.), px(0.)));
                                     this.exec_reviewed.clear();
                                     this.exec_reviewed.insert(0);
                                     this.exec_console_mode = false;
@@ -513,6 +538,59 @@ impl BatchSchedulerApp {
                         ),
                     ),
             )
+    }
+
+    /// 執行清單標題列（獨立成函式，避免 render 函式堆疊框過大）
+    #[inline(never)]
+    fn render_exec_list_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("執行清單（{}）", self.exec_entries.len())),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .flex_wrap()
+                                    // 一次設定全部預計執行時間
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .text_color(MUTED_FOREGROUND)
+                                            .child("全部預計執行時間"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(80.))
+                                            .text_size(px(14.))
+                                            .child(Input::new(&self.exec_all_time_input)),
+                                    )
+                                    .child(
+                                        Button::new("sx-apply-all-time")
+                                            .label("套用全部")
+                                            .disabled(self.exec_entries.is_empty())
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.apply_all_exec_times(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("sx-clear-exec")
+                                            .danger()
+                                            .label("移除所有清單")
+                                            .disabled(self.exec_entries.is_empty())
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.clear_exec_entries(window, cx);
+                                            })),
+                                    ),
+                            )
+            .into_any_element()
     }
 
     /// 執行清單下方的排程條件：年度別 + 排程日期
@@ -544,6 +622,7 @@ impl BatchSchedulerApp {
                 self.exec_year == Some(115),
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.exec_year = Some(115);
+                    this.close_range_calendar();
                     cx.notify();
                 }),
             ))
@@ -553,6 +632,7 @@ impl BatchSchedulerApp {
                 self.exec_year == Some(116),
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.exec_year = Some(116);
+                    this.close_range_calendar();
                     cx.notify();
                 }),
             ))
@@ -565,8 +645,19 @@ impl BatchSchedulerApp {
                     cx.notify();
                 }),
             ))
-            .child(self.render_date_field(CalTarget::RangeStart, &self.exec_range_start_input, cx))
-            .child(self.render_date_field(CalTarget::RangeEnd, &self.exec_range_end_input, cx));
+            // 沒選「時間區間」時，起訖日期不可輸入（disable）
+            .child(self.render_date_field(
+                CalTarget::RangeStart,
+                &self.exec_range_start_input,
+                self.exec_year.is_some(),
+                cx,
+            ))
+            .child(self.render_date_field(
+                CalTarget::RangeEnd,
+                &self.exec_range_end_input,
+                self.exec_year.is_some(),
+                cx,
+            ));
 
         // 每周
         let weekday_names = ["一", "二", "三", "四", "五", "六", "日"];
@@ -608,7 +699,7 @@ impl BatchSchedulerApp {
             }),
         ));
         for (i, st) in self.exec_specific_inputs.iter().enumerate() {
-            specific = specific.child(self.render_date_field(CalTarget::Specific(i), st, cx));
+            specific = specific.child(self.render_date_field(CalTarget::Specific(i), st, false, cx));
         }
 
         let date_row = h_flex()

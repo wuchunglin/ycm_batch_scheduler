@@ -294,6 +294,8 @@ impl BatchSchedulerApp {
         self.exec_preview_overview = false;
         self.exec_preview_date_idx = idx;
         self.exec_reviewed.insert(idx);
+        // 頁籤 0 是「總覽」，日期頁籤從 1 開始；超出畫面的頁籤要捲進可視範圍
+        self.exec_tabs_scroll.scroll_to_item(idx + 1);
         cx.notify();
     }
 
@@ -560,13 +562,30 @@ impl BatchSchedulerApp {
                 .child(div().child(format!("排程日期：{dates_txt}")))
                 .child(
                     div()
+                        .text_color(if self.cfg_use_test { WARNING } else { MUTED_FOREGROUND })
+                        .child(format!(
+                            "目標環境：{}",
+                            if self.cfg_use_test { "測試機" } else { "正式機" }
+                        )),
+                )
+                .child(
+                    div()
                         .text_color(MUTED_FOREGROUND)
                         .child(format!("共 {n} 天 × {} 支程式", self.exec_entries.len())),
                 ),
         );
 
         // ---- 頁籤列：總覽 + 每個日期一個頁籤（可左右捲動，◀ ▶ 切換前後一天） ----
-        let mut tabs = h_flex().gap_1().items_center();
+        // 頁籤直接放在可捲動容器內，並用 exec_tabs_scroll 追蹤捲動位置：
+        // ◀ ▶ 切換時（exec_scroll_to_tab）會把目前頁籤捲進可視範圍
+        let mut tabs = h_flex()
+            .id("ep-tabs-scroll")
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .items_center()
+            .overflow_x_scroll()
+            .track_scroll(&self.exec_tabs_scroll);
         tabs = tabs.child(tab_chip(
             SharedString::from("ep-tab-ov"),
             "總覽".to_string(),
@@ -576,6 +595,7 @@ impl BatchSchedulerApp {
                 this.harvest_exec_param_overrides(cx);
                 this.exec_param_dirty = true;
                 this.exec_preview_overview = true;
+                this.exec_tabs_scroll.scroll_to_item(0);
                 cx.notify();
             }),
         ));
@@ -601,14 +621,7 @@ impl BatchSchedulerApp {
                     .label("◀")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.exec_step_date(-1, cx))),
             )
-            .child(
-                div()
-                    .id("ep-tabs-scroll")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .child(tabs),
-            )
+            .child(tabs)
             .child(
                 Button::new("ep-next")
                     .ghost()
@@ -1068,6 +1081,11 @@ impl BatchSchedulerApp {
             );
         }
 
+        // 日誌行數有變（新日誌 / 切換頁籤）就捲到最底，隨時看到最新輸出
+        if shown != self.exec_log_seen.get() {
+            self.exec_log_seen.set(shown);
+            self.exec_log_scroll.scroll_to_bottom();
+        }
         let log_card = v_flex()
             .w_full()
             .bg(BACKGROUND)
@@ -1102,6 +1120,7 @@ impl BatchSchedulerApp {
                     .w_full()
                     .h(px(380.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.exec_log_scroll)
                     .child(logs),
             );
 

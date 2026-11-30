@@ -412,7 +412,7 @@ mod win_uia {
                     "填寫參數",
                     format!("填寫 {} ({})", step.program.job_code, sched.roc_date),
                 );
-                fill_step_fields_uia(s, &resolver, step, sched, None, &req.param_overrides, req.config.dry_run)?;
+                fill_step_fields_uia(s, &resolver, step, sched, None, &req.param_overrides, req.config.dry_run, timeout, tx)?;
 
                 if !do_f8 {
                     completed += 1;
@@ -503,7 +503,7 @@ mod win_uia {
                             ),
                         );
                     }
-                    fill_step_fields_uia(s, &resolver, step, sched, prev_sn.as_deref(), &req.param_overrides, req.config.dry_run)?;
+                    fill_step_fields_uia(s, &resolver, step, sched, prev_sn.as_deref(), &req.param_overrides, req.config.dry_run, timeout, tx)?;
 
                     if !do_f8 {
                         completed += 1;
@@ -622,6 +622,8 @@ mod win_uia {
             check_cancel()?;
             if let Ok(el) = find_by_id(s, "jobCodeNumber") {
                 if get_element_text(s, &el).trim() == job_code {
+                    // 表單已切換：重新取得 Edge 根節點，後續動態長出的參數欄位才查得到
+                    refresh_root(s);
                     return Ok(());
                 }
             }
@@ -631,15 +633,21 @@ mod win_uia {
         Err(anyhow!("驗證 #jobCodeNumber == {job_code} 超時"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fill_step_fields_uia(
-        s: &UiaSession,
+        s: &mut UiaSession,
         resolver: &ParamResolver,
         step: &ExecutionStepInput,
         sched: &GeneratedScheduleItem,
         prev_sn: Option<&str>,
         overrides: &std::collections::HashMap<(String, i64, i64), String>,
         dry_run: bool,
+        timeout: Duration,
+        tx: &UnboundedSender<RunnerEvent>,
     ) -> Result<()> {
+        // 批次程式的參數欄位（如 programParameter_0_0）多半是 #jobCodeNumber 出現「之後」
+        // 才由網頁動態長出來；填寫前先等第一個要填的欄位出現，避免剛開啟表單就找不到。
+        let mut first_wait = true;
         for param in &step.params {
             let key = (sched.roc_date_raw.clone(), step.program.id.unwrap_or(0), param.field_id);
             let val = if let Some(v) = overrides.get(&key) {
@@ -654,7 +662,15 @@ mod win_uia {
                     YearFormat::from_ad(param.year_ad),
                 )
             };
-            set_id_value(s, &param.html_id, &val)?;
+            // 第一個欄位等完整逾時；之後的欄位正常已同時長出，只短暫等待
+            let wait = if first_wait {
+                timeout
+            } else {
+                timeout.min(Duration::from_secs(8))
+            };
+            first_wait = false;
+            let el = wait_field_present(s, &param.html_id, &param.label, wait, tx)?;
+            set_element_value(s, &el, &val)?;
         }
 
         set_checkbox_id(s, "reqOPConfirm", step.item.req_op_confirm)?;
@@ -726,6 +742,109 @@ mod win_uia {
 
     fn clean_id(id: &str) -> &str {
         id.trim().trim_start_matches('#')
+    }
+
+    /// 列出頁面上 AutomationId 與 `id` 同「字首」的控制項（例如 programParameter_0_0 → 列出所有 programParameter*），
+    /// 找不到欄位時寫進錯誤訊息，方便對照「批次程式新增」裡儲存的欄位 ID 是否正確。
+    fn list_similar_ids(s: &UiaSession, id: &str) -> Vec<String> {
+        // 去掉結尾的 _數字 / 數字 取字首：programParameter_0_0 → programParameter
+        let stem = clean_id(id)
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '_')
+            .to_string();
+        let mut found: Vec<String> = Vec::new();
+        if stem.len() < 3 {
+            return found;
+        }
+        let Ok(all) = (unsafe { s.uia.CreateTrueCondition() }) else {
+            return found;
+        };
+        let Ok(arr) = (unsafe { s.root.FindAll(TreeScope_Descendants, &all) }) else {
+            return found;
+        };
+        let len = unsafe { arr.Length().unwrap_or(0) }.min(8000);
+        for i in 0..len {
+            if let Ok(el) = unsafe { arr.GetElement(i) } {
+                let aid = unsafe { el.CurrentAutomationId() }
+                    .map(|b| b.to_string())
+                    .unwrap_or_default();
+                if aid.starts_with(&stem) && !found.contains(&aid) {
+                    found.push(aid);
+                    if found.len() >= 30 {
+                        break;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// 等待網頁欄位出現（含動態產生的欄位）：
+    /// 1. 每 300ms 重試；每 3 次重新取得 Edge 根節點，避免頁面局部重繪後拿到舊的 UIA 節點。
+    /// 2. 逾時才失敗，且錯誤訊息會列出頁面上實際存在的同字首欄位 ID 與診斷資訊，
+    ///    方便判斷是「欄位還沒長出來」「欄位 ID 設定錯誤」或「欄位在隱藏區塊」。
+    fn wait_field_present(
+        s: &mut UiaSession,
+        id: &str,
+        label: &str,
+        timeout: Duration,
+        tx: &UnboundedSender<RunnerEvent>,
+    ) -> Result<IUIAutomationElement> {
+        let started = Instant::now();
+        let deadline = started + timeout;
+        let mut attempt = 0u32;
+        let mut warned = false;
+        loop {
+            check_cancel()?;
+            if let Ok(el) = find_by_id(s, id) {
+                if warned {
+                    emit_log(
+                        tx,
+                        "INFO",
+                        format!(
+                            "欄位 {}（{label}）等待 {:.1} 秒後出現",
+                            clean_id(id),
+                            started.elapsed().as_secs_f32()
+                        ),
+                    );
+                }
+                return Ok(el);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            attempt += 1;
+            if attempt % 3 == 0 {
+                refresh_root(s);
+            }
+            if !warned && started.elapsed() >= Duration::from_secs(3) {
+                warned = true;
+                emit_log(
+                    tx,
+                    "WARN",
+                    format!("欄位 {}（{label}）尚未出現，持續等待（最多 {} 秒）...", clean_id(id), timeout.as_secs()),
+                );
+            }
+            thread::sleep(Duration::from_millis(300));
+        }
+
+        refresh_root(s);
+        let similar = list_similar_ids(s, id);
+        let hint = if similar.is_empty() {
+            "頁面上找不到任何同字首的欄位：表單可能尚未載入完成、欄位位於隱藏區塊，或「批次程式新增」儲存的欄位 ID 與網頁不符".to_string()
+        } else {
+            format!(
+                "頁面上實際存在的同字首欄位：{}。請確認「批次程式新增」裡此欄位的 ID 是否正確",
+                similar.join("、")
+            )
+        };
+        let msg = format!(
+            "找不到 AutomationId={} 的網頁控制項（欄位：{label}，已等待 {} 秒）｜{hint}｜{}",
+            clean_id(id),
+            timeout.as_secs(),
+            uia_diag_summary(s)
+        );
+        append_file_log("ERROR", &msg);
+        Err(anyhow!(msg))
     }
 
     fn find_by_id(s: &UiaSession, id: &str) -> Result<IUIAutomationElement> {

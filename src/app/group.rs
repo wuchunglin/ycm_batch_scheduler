@@ -1,7 +1,7 @@
 //! 群組編輯：動作（群組、步驟、參數、執行清單）
 
 use super::*;
-use super::helpers::{parse_hhmm};
+use super::helpers::{parse_hhmm, DigitKind};
 
 impl BatchSchedulerApp {
     // --- Actions: Group Editor ---
@@ -110,7 +110,7 @@ impl BatchSchedulerApp {
             program_id,
             step_order: next_order,
             expect_exe_date_rule: "GROUP_DATE".to_string(),
-            expect_exe_time: "13:00".to_string(),
+            expect_exe_time: DEFAULT_EXE_TIME.to_string(),
             req_op_confirm: false,
             link_prev_sn: next_order > 1,
             pre_job_sn1: String::new(),
@@ -137,7 +137,7 @@ impl BatchSchedulerApp {
         window.push_notification(Notification::success("已加入排程步驟"), cx);
     }
 
-    /// 把指定批次程式加入目前群組（預設：13:00、不勾前置工作序號、發送mail通知）。
+    /// 把指定批次程式加入目前群組（預設：00:00、不勾前置工作序號、發送mail通知）。
     /// 時間 / 前置工作序號 / 發送mail通知可在群組清單中再修改，按「儲存變更」寫入。
     pub(super) fn add_program_with_options(
         &mut self,
@@ -156,7 +156,7 @@ impl BatchSchedulerApp {
             program_id,
             step_order: next_order,
             expect_exe_date_rule: "GROUP_DATE".to_string(),
-            expect_exe_time: "13:00".to_string(),
+            expect_exe_time: DEFAULT_EXE_TIME.to_string(),
             req_op_confirm: false,
             link_prev_sn: false,
             pre_job_sn1: String::new(),
@@ -183,8 +183,29 @@ impl BatchSchedulerApp {
         window.push_notification(Notification::success("已加入群組"), cx);
     }
 
-    /// 「群組內的批次程式」儲存變更：預計執行時間 / 前置工作序號 / 發送mail通知。成功回傳 true
+    /// 群組設定頁「儲存變更」：群組名稱 / 說明，以及群組內批次程式的
+    /// 預計執行時間 / 前置工作序號 / 發送mail通知。
+    /// 任何一項驗證失敗（群組名稱空白、預計執行時間不是 HH:MM）就整批不儲存。成功回傳 true
     pub(super) fn save_group_item_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // 群組名稱 / 說明
+        let mut head_update: Option<JobGroup> = None;
+        if let Some(g) = self.selected_group.as_ref() {
+            if g.id.is_some() && g.id == self.gs_head_group {
+                let name = self.gs_name_input.read(cx).value().trim().to_string();
+                let desc = self.gs_desc_input.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    window.push_notification(Notification::error("群組名稱不可空白"), cx);
+                    return false;
+                }
+                if name != g.group_name.trim() || desc != g.description.trim() {
+                    let mut ng = g.clone();
+                    ng.group_name = name;
+                    ng.description = desc;
+                    head_update = Some(ng);
+                }
+            }
+        }
+
         let mut updates: Vec<GroupItem> = Vec::new();
         for e in &self.gs_edits {
             let Some(it) = self.group_items.iter().find(|i| i.id == Some(e.item_id)) else {
@@ -197,8 +218,16 @@ impl BatchSchedulerApp {
                 match parse_hhmm(&raw) {
                     Some(t) => t,
                     None => {
+                        let code = self
+                            .programs
+                            .iter()
+                            .find(|p| p.id == Some(it.program_id))
+                            .map(|p| p.job_code.clone())
+                            .unwrap_or_else(|| "?".to_string());
                         window.push_notification(
-                            Notification::error("預計執行時間格式須為 HH:MM（00:00～23:59）"),
+                            Notification::error(format!(
+                                "「{code}」預計執行時間「{raw}」格式錯誤，須為 HH:MM（00:00～23:59），未儲存"
+                            )),
                             cx,
                         );
                         return false;
@@ -214,6 +243,15 @@ impl BatchSchedulerApp {
         {
             let guard = self.conn.lock().unwrap();
             let repo = Repository::new(&guard);
+            if let Some(g) = &head_update {
+                if let Err(e) = repo.update_job_group(g) {
+                    window.push_notification(
+                        Notification::error(format!("儲存群組名稱失敗：{e}")),
+                        cx,
+                    );
+                    return false;
+                }
+            }
             for n in &updates {
                 if let Err(e) = repo.update_group_item(n) {
                     window.push_notification(
@@ -262,12 +300,7 @@ impl BatchSchedulerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        let time = time.to_string();
-        cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("HH:MM")
-                .default_value(time)
-        })
+        Self::digit_input(window, cx, DigitKind::Time, "HH:MM", time)
     }
 
     /// 把群組內所有批次程式加入執行清單（雙擊群組列或按「加入執行清單」）
@@ -332,7 +365,7 @@ impl BatchSchedulerApp {
             );
             return;
         }
-        let time_input = Self::new_exec_time_input("13:00", window, cx);
+        let time_input = Self::new_exec_time_input(DEFAULT_EXE_TIME, window, cx);
         self.exec_entries.push(ExecEntry {
             program_id: pid,
             source_group: None,
@@ -347,6 +380,100 @@ impl BatchSchedulerApp {
     /// 拖曳排序：把執行清單第 from 列移到第 to 列的位置
     pub(super) fn move_exec_entry(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         super::helpers::move_vec_item(&mut self.exec_entries, from, to);
+        cx.notify();
+    }
+
+    /// 檢查「執行清單」每一筆的預計執行時間：空白（即時）或 HH:MM 才算正確。
+    /// 有錯誤時跳出提示並回傳 false（不可進入下一步）
+    pub(super) fn validate_exec_times(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        for (i, e) in self.exec_entries.iter().enumerate() {
+            let raw = e.time_input.read(cx).value().trim().to_string();
+            if !raw.is_empty() && parse_hhmm(&raw).is_none() {
+                let code = self
+                    .programs
+                    .iter()
+                    .find(|p| p.id == Some(e.program_id))
+                    .map(|p| p.job_code.clone())
+                    .unwrap_or_else(|| "?".to_string());
+                window.push_notification(
+                    Notification::error(format!(
+                        "執行清單第 {} 筆「{code}」預計執行時間「{raw}」格式錯誤，須為 HH:MM（00:00～23:59）",
+                        i + 1
+                    )),
+                    cx,
+                );
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 執行清單：把「全部預計執行時間」輸入框的時間套用到每一筆
+    pub(super) fn apply_all_exec_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.exec_all_time_input.read(cx).value().trim().to_string();
+        let Some(t) = parse_hhmm(&raw) else {
+            window.push_notification(
+                Notification::error("時間格式錯誤，須為 HH:MM（00:00～23:59）"),
+                cx,
+            );
+            return;
+        };
+        if self.exec_entries.is_empty() {
+            window.push_notification(Notification::warning("執行清單是空的"), cx);
+            return;
+        }
+        self.exec_all_time_input
+            .update(cx, |s, cx| s.set_value(t.clone(), window, cx));
+        for e in &self.exec_entries {
+            e.time_input.update(cx, |s, cx| s.set_value(t.clone(), window, cx));
+        }
+        window.push_notification(
+            Notification::success(format!("已將執行清單全部預計執行時間設為 {t}")),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// 移除執行清單內所有項目
+    pub(super) fn clear_exec_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exec_entries.is_empty() {
+            return;
+        }
+        let n = self.exec_entries.len();
+        self.exec_entries.clear();
+        self.exec_param_rows.clear();
+        self.exec_param_overrides.clear();
+        self.exec_param_dirty = true;
+        window.push_notification(
+            Notification::success(format!("已移除執行清單全部 {n} 筆")),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// 群組設定：把「全部預計執行時間」輸入框的時間套用到群組內每一支批次程式（需再按「儲存變更」）
+    pub(super) fn apply_all_gs_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.gs_all_time_input.read(cx).value().trim().to_string();
+        let Some(t) = parse_hhmm(&raw) else {
+            window.push_notification(
+                Notification::error("時間格式錯誤，須為 HH:MM（00:00～23:59）"),
+                cx,
+            );
+            return;
+        };
+        if self.gs_edits.is_empty() {
+            window.push_notification(Notification::warning("此群組尚未加入批次程式"), cx);
+            return;
+        }
+        self.gs_all_time_input
+            .update(cx, |s, cx| s.set_value(t.clone(), window, cx));
+        for e in &self.gs_edits {
+            e.time_input.update(cx, |s, cx| s.set_value(t.clone(), window, cx));
+        }
+        window.push_notification(
+            Notification::success(format!("已將群組內全部預計執行時間設為 {t}，請按「儲存變更」")),
+            cx,
+        );
         cx.notify();
     }
 
