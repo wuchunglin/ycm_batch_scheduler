@@ -580,6 +580,15 @@ impl BatchSchedulerApp {
                                                 this.apply_all_exec_times(window, cx);
                                             })),
                                     )
+                                    // 增加批次程式寄送執行結果的 EMAIL（在「移除所有清單」左邊）
+                                    .child(
+                                        Button::new("sx-email-setting")
+                                            .label("EMAIL設定")
+                                            .tooltip(super::email_setting::EMAIL_SETTING_HINT)
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.open_email_setting(window, cx);
+                                            })),
+                                    )
                                     .child(
                                         Button::new("sx-clear-exec")
                                             .danger()

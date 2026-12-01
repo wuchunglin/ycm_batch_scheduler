@@ -81,6 +81,7 @@ impl BatchSchedulerApp {
             schedule_dates,
             custom_vars,
             param_overrides: HashMap::new(),
+            mail_overrides: HashMap::new(),
         };
         self.launch_execution(req, cx);
     }

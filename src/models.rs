@@ -47,6 +47,19 @@ pub struct DefaultValue {
     pub rule_value: String,
 }
 
+/// 批次程式寄送執行結果的 EMAIL 設定：key = 批次程式 + 日期（民國年月 YYYMM，5 碼）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmailSetting {
+    pub id: Option<i64>,
+    pub program_id: i64,
+    /// 批次程式工作代號（查詢時由 programs 帶出，寫入時不使用）
+    pub job_code: String,
+    /// 5 碼民國年月，如 11512
+    pub ym: String,
+    /// 以「;」分隔的多個 EMAIL
+    pub emails: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JobGroup {
     pub id: Option<i64>,

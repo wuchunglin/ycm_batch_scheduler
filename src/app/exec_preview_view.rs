@@ -3,6 +3,7 @@
 use super::helpers::parse_hhmm;
 use super::*;
 use chrono::{Datelike, NaiveDate};
+use ycm_batch_scheduler::db::repository::roc_ym_of;
 
 /// 預覽頁一列參數（不顯示欄位 ID）
 struct ParamPreviewRow {
@@ -397,6 +398,27 @@ impl BatchSchedulerApp {
             return;
         }
 
+        // EMAIL：有勾選「發送mail通知」的批次程式，用「批次程式 + 執行日 YYYMM」讀取 EMAIL設定
+        let email_map = {
+            let guard = self.conn.lock().unwrap();
+            Repository::new(&guard).email_map().unwrap_or_default()
+        };
+        let mut mail_overrides: HashMap<(String, i64), String> = HashMap::new();
+        for d in &dates {
+            let ym = roc_ym_of(&d.roc_date_raw);
+            for st in &steps {
+                if !st.item.req_email {
+                    continue;
+                }
+                let pid = st.program.id.unwrap_or(0);
+                if let Some(m) = email_map.get(&(pid, ym.clone())) {
+                    if !m.trim().is_empty() {
+                        mail_overrides.insert((d.roc_date_raw.clone(), pid), m.clone());
+                    }
+                }
+            }
+        }
+
         let config = self.build_runner_config(cx);
         let mode_txt = if config.dry_run { "預演" } else { "正式執行" };
         let req = ExecutionRequest {
@@ -413,6 +435,7 @@ impl BatchSchedulerApp {
             schedule_dates: dates.clone(),
             custom_vars,
             param_overrides: self.exec_param_overrides.clone(),
+            mail_overrides,
         };
 
         // 排程 log：開始時先記錄整份排程（日期、程式、時間），之後每步由執行引擎寫入同一個 log 檔
@@ -435,6 +458,15 @@ impl BatchSchedulerApp {
                     .join("、")
             ),
         );
+        for ((date, pid), m) in req.mail_overrides.iter() {
+            let code = req
+                .steps
+                .iter()
+                .find(|s| s.program.id == Some(*pid))
+                .map(|s| s.program.job_code.as_str())
+                .unwrap_or("?");
+            append_file_log("INFO", &format!("[排程] EMAIL：{code} {date} → {m}"));
+        }
 
         self.exec_run_dates = dates.iter().map(|d| date_label(&d.roc_date)).collect();
         self.exec_console_tab = None;
@@ -744,12 +776,28 @@ impl BatchSchedulerApp {
                     ),
             );
 
+            // 該日期的民國年月 YYYMM + 全部 EMAIL設定（用「批次程式 + YYYMM」讀取）
+            let sel_ym = roc_ym_of(&base_txt);
+            let email_map = {
+                let guard = self.conn.lock().unwrap();
+                Repository::new(&guard).email_map().unwrap_or_default()
+            };
+
             for (idx, e) in self.exec_entries.iter().enumerate() {
                 let (code, name) = prog_map
                     .get(&e.program_id)
                     .map(|p| (p.job_code.clone(), p.job_name.clone()))
                     .unwrap_or_else(|| ("?".to_string(), "（程式已刪除）".to_string()));
                 let time = self.entry_time_text(e, cx);
+                // 有勾選「發送mail通知」且 EMAIL設定有資料才顯示（沒資料不顯示）
+                let mail_txt: Option<String> = if e.req_email {
+                    email_map
+                        .get(&(e.program_id, sel_ym.clone()))
+                        .filter(|m| !m.trim().is_empty())
+                        .cloned()
+                } else {
+                    None
+                };
                 let params: &[ExecParamRow] = self
                     .exec_param_rows
                     .get(idx)
@@ -869,7 +917,14 @@ impl BatchSchedulerApp {
                                     "前置工作序號：{}　｜　發送mail通知：{}",
                                     if e.link_prev { "是" } else { "否" },
                                     if e.req_email { "是" } else { "否" },
-                                ))),
+                                )))
+                                // 通知 EMAIL：緊接在「發送mail通知」旁邊
+                                .children(mail_txt.map(|m| {
+                                    div()
+                                        .id(SharedString::from(format!("mailRecipientsTr-{idx}")))
+                                        .text_color(FOREGROUND)
+                                        .child(format!("增加通知:{m}"))
+                                })),
                         )
                         .child(table),
                 );

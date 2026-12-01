@@ -961,9 +961,16 @@ impl BatchSchedulerApp {
             )
             .child(
                 Button::new("btn-import-html")
-                    .label("匯入")
+                    .label("檔案匯入")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.browse_and_import_html(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("btn-import-web")
+                    .label("網頁匯入")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_web_import(window, cx);
                     })),
             );
 
@@ -1029,6 +1036,7 @@ impl BatchSchedulerApp {
                                     .child(
                                         Button::new("param-help-open")
                                             .small()
+                                            .info()
                                             .label("詳參數設定說明")
                                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                 this.param_help_open = true;

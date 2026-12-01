@@ -28,7 +28,7 @@ mod win_uia {
         IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
         ToggleState_On, TreeScope_Children, TreeScope_Descendants, UIA_AutomationIdPropertyId,
         UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
-        UIA_DataItemControlTypeId, UIA_GroupControlTypeId, UIA_InvokePatternId,
+        UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_InvokePatternId,
         UIA_IsPasswordPropertyId,
         UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TextControlTypeId,
         UIA_TogglePatternId, UIA_ValuePatternId,
@@ -367,7 +367,7 @@ mod win_uia {
         emit_log(tx, "INFO", format!("Edge 已開啟網址：{}", req.config.target_url));
 
         // 登入檢查：已登入錨點 (#headerUserInfo) 或 PIN 欄位二擇一，皆未出現則中止，不再盲目往下執行。
-        ensure_logged_in(s, req, tx)?;
+        ensure_logged_in(s, &req.config.pin, tx)?;
 
         emit_status(
             tx,
@@ -412,7 +412,7 @@ mod win_uia {
                     "填寫參數",
                     format!("填寫 {} ({})", step.program.job_code, sched.roc_date),
                 );
-                fill_step_fields_uia(s, &resolver, step, sched, None, &req.param_overrides, req.config.dry_run, timeout, tx)?;
+                fill_step_fields_uia(s, &resolver, step, sched, None, &req.param_overrides, &req.mail_overrides, req.config.dry_run, timeout, tx)?;
 
                 if !do_f8 {
                     completed += 1;
@@ -503,7 +503,7 @@ mod win_uia {
                             ),
                         );
                     }
-                    fill_step_fields_uia(s, &resolver, step, sched, prev_sn.as_deref(), &req.param_overrides, req.config.dry_run, timeout, tx)?;
+                    fill_step_fields_uia(s, &resolver, step, sched, prev_sn.as_deref(), &req.param_overrides, &req.mail_overrides, req.config.dry_run, timeout, tx)?;
 
                     if !do_f8 {
                         completed += 1;
@@ -641,6 +641,7 @@ mod win_uia {
         sched: &GeneratedScheduleItem,
         prev_sn: Option<&str>,
         overrides: &std::collections::HashMap<(String, i64, i64), String>,
+        mail_overrides: &std::collections::HashMap<(String, i64), String>,
         dry_run: bool,
         timeout: Duration,
         tx: &UnboundedSender<RunnerEvent>,
@@ -676,9 +677,28 @@ mod win_uia {
         set_checkbox_id(s, "reqOPConfirm", step.item.req_op_confirm)?;
         set_checkbox_id(s, "reqEmail", step.item.req_email)?;
 
-        if step.item.req_email && !step.item.mail_recipients.trim().is_empty() {
-            let resolved_mail = resolver.resolve_template(&step.item.mail_recipients);
-            set_id_value(s, "mailRecipients", &resolved_mail)?;
+        // 收件者：優先用「EMAIL設定」（批次程式工作代號 + 執行日 YYYMM）讀到的 EMAIL，
+        // 沒有設定時沿用原本的 mail_recipients
+        if step.item.req_email {
+            let mail_key = (sched.roc_date_raw.clone(), step.program.id.unwrap_or(0));
+            let resolved_mail = match mail_overrides.get(&mail_key) {
+                Some(m) if !m.trim().is_empty() => m.clone(),
+                _ if !step.item.mail_recipients.trim().is_empty() => {
+                    resolver.resolve_template(&step.item.mail_recipients)
+                }
+                _ => String::new(),
+            };
+            if !resolved_mail.is_empty() {
+                fill_mail_recipients(s, &resolved_mail, tx)?;
+                emit_log(
+                    tx,
+                    "INFO",
+                    format!(
+                        "{} ({})：EMAIL 收件者 {}",
+                        step.program.job_code, sched.roc_date, resolved_mail
+                    ),
+                );
+            }
         }
 
         let pre1 = if step.item.link_prev_sn {
@@ -947,7 +967,7 @@ mod win_uia {
     /// 3) 25 秒內兩者皆沒有 → 中止（不再往下執行排程）。
     fn ensure_logged_in(
         s: &mut UiaSession,
-        req: &ExecutionRequest,
+        pin: &str,
         tx: &UnboundedSender<RunnerEvent>,
     ) -> Result<()> {
         emit_status(tx, "登入檢查", "偵測登入狀態（#headerUserInfo 或 #pin 欄位）");
@@ -992,7 +1012,7 @@ mod win_uia {
             ));
         };
 
-        if req.config.pin.trim().is_empty() {
+        if pin.trim().is_empty() {
             emit_log(
                 tx,
                 "WARN",
@@ -1002,7 +1022,7 @@ mod win_uia {
         }
 
         emit_status(tx, "登入中", "輸入 PIN 碼並送出登入");
-        type_pin_and_submit(s, &pin_el, req.config.pin.trim(), tx)?;
+        type_pin_and_submit(s, &pin_el, pin.trim(), tx)?;
         emit_log(tx, "INFO", "PIN 碼已輸入並送出登入，等待登入錨點出現...");
         wait_logged_in(s, Duration::from_secs(60), tx)
     }
@@ -1462,6 +1482,75 @@ mod win_uia {
         Ok(())
     }
 
+    /// 把 EMAIL 增加顯示在網頁的 #mailRecipientsTr：
+    /// 該節點本身可輸入就用它；若是表格列（tr），則用列內第一個可輸入的欄位（Edit / Document）。
+    /// 欄位原本已有值 → 把 EMAIL 接在原值後面（用「;」隔開，已存在的 EMAIL 不重複加）；沒有值就直接填。
+    /// 找不到 #mailRecipientsTr 時退回原本的 #mailRecipients 欄位（同樣接在原值後面）。
+    fn fill_mail_recipients(s: &UiaSession, mails: &str, tx: &UnboundedSender<RunnerEvent>) -> Result<()> {
+        let target = match find_by_id(s, "mailRecipientsTr") {
+            Ok(row) => {
+                if unsafe { row.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.is_ok() {
+                    Some(row)
+                } else {
+                    let mut found = None;
+                    for ct in [UIA_EditControlTypeId, UIA_DocumentControlTypeId] {
+                        let Ok(cond) = (unsafe {
+                            s.uia
+                                .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(ct.0))
+                        }) else {
+                            continue;
+                        };
+                        if let Ok(el) = unsafe { row.FindFirst(TreeScope_Descendants, &cond) } {
+                            if unsafe { el.CurrentControlType() }.is_ok() {
+                                found = Some(el);
+                                break;
+                            }
+                        }
+                    }
+                    if found.is_none() {
+                        emit_log(tx, "WARN", "#mailRecipientsTr 內找不到可輸入欄位，改填 #mailRecipients");
+                    }
+                    found
+                }
+            }
+            Err(_) => {
+                emit_log(tx, "WARN", "找不到 #mailRecipientsTr，改填 #mailRecipients");
+                None
+            }
+        };
+        let el = match target {
+            Some(el) => el,
+            None => find_by_id(s, "mailRecipients")?,
+        };
+        let current = read_element_value(&el).unwrap_or_default();
+        let merged = merge_mail_values(&current, mails);
+        if merged != current.trim() {
+            emit_log(
+                tx,
+                "INFO",
+                format!("EMAIL 收件者：原值「{}」＋ 新增「{}」", current.trim(), mails),
+            );
+        }
+        set_element_value(s, &el, &merged)
+    }
+
+    /// 把新的 EMAIL 接在原值後面，用「;」隔開；原值已有的 EMAIL（不分大小寫）不重複加入
+    fn merge_mail_values(current: &str, add: &str) -> String {
+        let split = |t: &str| -> Vec<String> {
+            t.split(|c: char| matches!(c, ';' | '；' | ',' | '，' | '、') || c.is_whitespace())
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        };
+        let mut all = split(current);
+        for m in split(add) {
+            if !all.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
+                all.push(m);
+            }
+        }
+        all.join(";")
+    }
+
     fn set_checkbox_id(s: &UiaSession, id: &str, target_checked: bool) -> Result<()> {
         let el = find_by_id(s, id)?;
         if let Ok(tp) =
@@ -1833,10 +1922,13 @@ mod win_uia {
 
         Ok(path.to_string_lossy().to_string())
     }
+
+    mod web;
+    pub use web::{web_fetch_uia, web_query_uia};
 }
 
 #[cfg(windows)]
-pub use win_uia::execute_uia;
+pub use win_uia::{execute_uia, web_fetch_uia, web_query_uia};
 
 #[cfg(not(windows))]
 pub async fn execute_uia(
@@ -1844,6 +1936,29 @@ pub async fn execute_uia(
     _tx: &tokio::sync::mpsc::UnboundedSender<crate::engine::browser_runner::RunnerEvent>,
     _total_ops: usize,
 ) -> anyhow::Result<()> {
+    Err(anyhow::anyhow!(
+        "Windows UI Automation (IUIAutomation) 僅支援 Windows 桌面環境；此功能無法在目前系統執行"
+    ))
+}
+
+#[cfg(not(windows))]
+pub async fn web_query_uia(
+    _cfg: crate::engine::web_import::WebImportConfig,
+    _system: String,
+    _fuzzy: String,
+    _tx: tokio::sync::mpsc::UnboundedSender<crate::engine::browser_runner::RunnerEvent>,
+) -> anyhow::Result<Vec<crate::engine::web_import::WebProgramEntry>> {
+    Err(anyhow::anyhow!(
+        "Windows UI Automation (IUIAutomation) 僅支援 Windows 桌面環境；此功能無法在目前系統執行"
+    ))
+}
+
+#[cfg(not(windows))]
+pub async fn web_fetch_uia(
+    _cfg: crate::engine::web_import::WebImportConfig,
+    _entries: Vec<crate::engine::web_import::WebProgramEntry>,
+    _tx: tokio::sync::mpsc::UnboundedSender<crate::engine::browser_runner::RunnerEvent>,
+) -> anyhow::Result<crate::engine::web_import::WebFetchOutcome> {
     Err(anyhow::anyhow!(
         "Windows UI Automation (IUIAutomation) 僅支援 Windows 桌面環境；此功能無法在目前系統執行"
     ))

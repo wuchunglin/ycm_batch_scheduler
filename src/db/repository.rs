@@ -3,9 +3,41 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 
 use crate::models::{
-    CustomVariable, DefaultValue, GroupItem, GroupItemParam, GroupItemParamDetail, JobGroup, Program,
+    CustomVariable, DefaultValue, EmailSetting, GroupItem, GroupItemParam, GroupItemParamDetail, JobGroup, Program,
     ProgramField, SysConfig,
 };
+
+/// 把使用者輸入的 EMAIL（可用 ; , 、 空白 換行分隔）整理成以「;」分隔、去重的字串。
+/// 任何一個項目格式不合（沒有 @、或前後缺字）就回傳錯誤訊息。
+pub fn normalize_emails(raw: &str) -> std::result::Result<String, String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in raw.split(|c: char| matches!(c, ';' | '；' | ',' | '，' | '、') || c.is_whitespace()) {
+        let t = t.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let ok = match t.split_once('@') {
+            Some((l, r)) => !l.is_empty() && !r.is_empty() && !r.contains('@') && r.contains('.'),
+            None => false,
+        };
+        if !ok {
+            return Err(format!("EMAIL 格式錯誤：{t}"));
+        }
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            out.push(t.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("請輸入至少一個 EMAIL".to_string());
+    }
+    Ok(out.join(";"))
+}
+
+/// 排程執行日（民國 YYYMMDD / YYY/MM/DD / YYYMM 皆可）→ 5 碼民國年月 YYYMM
+pub fn roc_ym_of(date: &str) -> String {
+    let d: String = date.chars().filter(|c| c.is_ascii_digit()).collect();
+    d.chars().take(5).collect()
+}
 
 pub struct Repository<'a> {
     conn: &'a Connection,
@@ -48,6 +80,78 @@ impl<'a> Repository<'a> {
             list.push(r?);
         }
         Ok(list)
+    }
+
+    // --- EMAIL 設定（批次程式 + 民國年月 → 收件者） ---
+    pub fn list_email_settings(&self) -> Result<Vec<EmailSetting>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.program_id, p.job_code, e.ym, e.emails \
+             FROM email_settings e JOIN programs p ON p.id = e.program_id \
+             ORDER BY e.ym DESC, p.job_code",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(EmailSetting {
+                id: r.get(0)?,
+                program_id: r.get(1)?,
+                job_code: r.get(2)?,
+                ym: r.get(3)?,
+                emails: r.get(4)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    /// 新增或覆蓋「批次程式 + 年月」的 EMAIL；回傳 true = 覆蓋了既有資料
+    pub fn upsert_email_setting(&self, program_id: i64, ym: &str, emails: &str) -> Result<bool> {
+        let existed: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM email_settings WHERE program_id = ?1 AND ym = ?2",
+            params![program_id, ym],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO email_settings (program_id, ym, emails) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(program_id, ym) DO UPDATE SET emails = excluded.emails",
+            params![program_id, ym, emails],
+        )?;
+        Ok(existed > 0)
+    }
+
+    pub fn delete_email_setting(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM email_settings WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// 以「批次程式 id + 5 碼民國年月」讀取 EMAIL；沒有設定回傳 None
+    pub fn get_email_setting(&self, program_id: i64, ym: &str) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT emails FROM email_settings WHERE program_id = ?1 AND ym = ?2")?;
+        let mut rows = stmt.query(params![program_id, ym])?;
+        match rows.next()? {
+            Some(r) => Ok(Some(r.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// 全部 EMAIL 設定：(program_id, ym) -> emails
+    pub fn email_map(&self) -> Result<HashMap<(i64, String), String>> {
+        let mut map = HashMap::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT program_id, ym, emails FROM email_settings")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(((r.get::<_, i64>(0)?, r.get::<_, String>(1)?), r.get::<_, String>(2)?))
+        })?;
+        for r in rows {
+            let (k, v) = r?;
+            map.insert(k, v);
+        }
+        Ok(map)
     }
 
     // --- Custom Variables (replaces hardcoded mail maps) ---
@@ -875,5 +979,35 @@ impl<'a> Repository<'a> {
             }
         }
         Ok(details)
+    }
+}
+
+#[cfg(test)]
+mod email_setting_tests {
+    use super::*;
+    use crate::db::schema::init_db;
+
+    #[test]
+    fn email_setting_roundtrip() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        let repo = Repository::new(&conn);
+        let pid = repo.create_or_update_program("YCM001X", "測試").unwrap();
+
+        assert_eq!(
+            normalize_emails("a@x.com; b@y.gov.tw, A@x.com\n c@z.org").unwrap(),
+            "a@x.com;b@y.gov.tw;c@z.org"
+        );
+        assert!(normalize_emails("bad").is_err());
+        assert_eq!(roc_ym_of("1151124"), "11511");
+        assert_eq!(roc_ym_of("115/11/24"), "11511");
+
+        assert!(!repo.upsert_email_setting(pid, "11511", "a@x.com").unwrap());
+        assert!(repo.upsert_email_setting(pid, "11511", "b@x.com").unwrap());
+        assert_eq!(repo.get_email_setting(pid, "11511").unwrap().as_deref(), Some("b@x.com"));
+        assert_eq!(repo.get_email_setting(pid, "11512").unwrap(), None);
+
+        repo.delete_program(pid).unwrap();
+        assert!(repo.list_email_settings().unwrap().is_empty());
     }
 }

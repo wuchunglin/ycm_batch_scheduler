@@ -3,6 +3,7 @@
 mod group;
 mod group_setup_view;
 mod date_picker;
+mod email_setting;
 mod group_view;
 mod param_setting;
 mod helpers;
@@ -14,6 +15,7 @@ mod exec_preview_view;
 mod schedule_exec_view;
 mod settings;
 mod state;
+mod web_import;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -46,9 +48,12 @@ use crate::theme::{
 use ycm_batch_scheduler::db::repository::Repository;
 use ycm_batch_scheduler::engine::browser_runner::{
     append_file_log, current_log_file_path, execute_group, request_cancel, reset_cancel, BrowserRunnerConfig, ExecutionRequest,
-    ExecutionStepInput, RunnerEvent,
+    ExecutionStepInput, RunnerEvent, CANCEL_MSG,
 };
 use ycm_batch_scheduler::engine::param_resolver::{ParamResolver, RocDateUtils};
+use ycm_batch_scheduler::engine::web_import::{
+    fetch_programs, query_programs, WebFetchOutcome, WebImportConfig, WebProgramEntry,
+};
 use ycm_batch_scheduler::engine::year_format::YearFormat;
 use ycm_batch_scheduler::engine::schedule_gen::ScheduleGenerator;
 use ycm_batch_scheduler::models::{
@@ -69,6 +74,8 @@ pub enum NavTab {
     ScheduleRule,
     ExecutionRunner,
     Settings,
+    /// 批次程式新增 → 網頁匯入
+    WebImport,
 }
 
 /// 日曆選擇器對應的日期欄位
@@ -198,6 +205,19 @@ pub struct BatchSchedulerApp {
     /// 等待確認刪除的 (選項 id, 使用中的欄位數)
     pd_confirm_delete: Option<(i64, i64)>,
 
+    // --- EMAIL設定（批次程式 + 日期 YYYMM → 收件者）State ---
+    em_open: bool,
+    em_list: Vec<ycm_batch_scheduler::models::EmailSetting>,
+    /// 正在修改的設定 id；None = 新增
+    em_editing: Option<i64>,
+    em_program: Option<i64>,
+    em_program_open: bool,
+    /// 剛被「點選外部」關閉的下拉選單的滑鼠位置，避免同一次點擊又把它重新打開
+    em_closed_by: Option<gpui::Point<gpui::Pixels>>,
+    em_date_input: Entity<InputState>,
+    em_mail_input: Entity<InputState>,
+    em_confirm_delete: Option<i64>,
+
     // --- Group Editor State ---
     groups: Vec<JobGroup>,
     selected_group: Option<JobGroup>,
@@ -274,6 +294,8 @@ pub struct BatchSchedulerApp {
     /// 排程設定及執行頁：群組清單 / 批次程式清單的捲動狀態（判斷清單本身能不能捲，避免連動捲動整個畫面）
     sx_group_scroll: ScrollHandle,
     sx_prog_scroll: ScrollHandle,
+    /// 群組設定頁：「新增批次程式到群組」清單的捲動狀態（清單可捲時滾輪不連動捲整個畫面）
+    gs_prog_scroll: ScrollHandle,
     /// 批次程式新增頁：工作代號清單的捲動狀態
     prog_table_scroll: ScrollHandle,
     /// 上次已顯示的日誌行數（行數變多才自動捲到底，不影響使用者往上翻）
@@ -297,6 +319,22 @@ pub struct BatchSchedulerApp {
     exec_param_dirty: bool,
     /// 手動修改過的參數：(roc_date_raw, program_id, field_id) -> 值
     exec_param_overrides: HashMap<(String, i64, i64), String>,
+
+    // --- 網頁匯入 State ---
+    /// 系統別（使用者自行輸入，如 BAM）與選填的工作代號模糊查詢
+    wi_system_input: Entity<InputState>,
+    wi_fuzzy_input: Entity<InputState>,
+    /// 背景作業（查詢 / 匯入）進行中：鎖住頁籤
+    wi_busy: bool,
+    wi_status: String,
+    wi_logs: Vec<String>,
+    /// 查詢結果清單與勾選的工作代號
+    wi_results: Vec<WebProgramEntry>,
+    wi_selected: HashSet<String>,
+    wi_queried: bool,
+    wi_list_scroll: ScrollHandle,
+    /// 匯入結果摘要（第一行為總計）
+    wi_summary: Vec<String>,
 
     // --- Schedule Rule State ---
     available_years: Vec<i32>,

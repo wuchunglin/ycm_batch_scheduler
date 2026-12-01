@@ -127,7 +127,13 @@ impl BatchSchedulerApp {
             .w_full()
             .max_h(px(240.))
             .overflow_y_scroll()
+            .track_scroll(&self.gs_prog_scroll)
             .gap_1();
+        // 清單本身有捲動範圍時，滾輪只捲清單（到頂 / 到底就停住），不再連動捲整個畫面；
+        // 清單內容沒超出高度時不攔截，滾輪照常捲整個畫面
+        if self.gs_prog_scroll.max_offset().height > px(0.) {
+            picker = picker.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+        }
         if self.programs.is_empty() {
             picker = picker.child(
                 div()

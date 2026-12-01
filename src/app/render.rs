@@ -17,7 +17,7 @@ impl Render for BatchSchedulerApp {
         let viewport_w = window.viewport_size().width;
         let is_narrow = viewport_w < px(860.);
         // 執行排程期間鎖住所有頁籤，必須執行完成才能切換
-        let locked = self.runner_state.is_running;
+        let locked = self.runner_state.is_running || self.wi_busy;
         let pad = if is_narrow { px(16.) } else { px(24.) };
 
         v_flex()
@@ -112,7 +112,7 @@ impl Render for BatchSchedulerApp {
                             .child(nav_vertical(
                                 "nav-prog",
                                 "批次程式新增",
-                                active == NavTab::ProgramManager,
+                                matches!(active, NavTab::ProgramManager | NavTab::WebImport),
                                 locked,
                                 cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.request_nav(NavTab::ProgramManager, cx);
@@ -172,6 +172,7 @@ impl Render for BatchSchedulerApp {
                                 NavTab::Settings => {
                                     self.render_settings_view(cx).into_any_element()
                                 }
+                                NavTab::WebImport => self.render_web_import_view(cx),
                             }))
                             .into_any_element()
                     }),
@@ -180,6 +181,7 @@ impl Render for BatchSchedulerApp {
             .children(self.render_interrupt_prompt(cx))
             .children(self.render_param_setting(cx))
             .children(self.render_param_help(cx))
+            .children(self.render_email_setting(cx))
             .children(Root::render_notification_layer(window, cx))
     }
 }

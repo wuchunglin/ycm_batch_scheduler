@@ -74,6 +74,22 @@ impl BatchSchedulerApp {
             pd_rule: "STATIC".to_string(),
             pd_confirm_delete: None,
 
+            em_open: false,
+            em_list: Vec::new(),
+            em_editing: None,
+            em_program: None,
+            em_program_open: false,
+            em_closed_by: None,
+            em_date_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("YYYMM（如11512）")
+                    .validate(|t, _| super::email_setting::ym_allows(t))
+            }),
+            em_mail_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("a@mail.gov.tw; b@mail.gov.tw")
+            }),
+            em_confirm_delete: None,
+
             groups: Vec::new(),
             selected_group: None,
             group_items: Vec::new(),
@@ -99,6 +115,19 @@ impl BatchSchedulerApp {
             exec_log_scroll: ScrollHandle::new(),
             sx_group_scroll: ScrollHandle::new(),
             sx_prog_scroll: ScrollHandle::new(),
+            gs_prog_scroll: ScrollHandle::new(),
+            wi_system_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("系統別（如 BAM）")),
+            wi_fuzzy_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("工作代號（可只輸入前幾碼）")),
+            wi_busy: false,
+            wi_status: String::new(),
+            wi_logs: Vec::new(),
+            wi_results: Vec::new(),
+            wi_selected: HashSet::new(),
+            wi_queried: false,
+            wi_list_scroll: ScrollHandle::new(),
+            wi_summary: Vec::new(),
             prog_table_scroll: ScrollHandle::new(),
             exec_log_seen: std::cell::Cell::new(0),
             exec_reviewed: HashSet::new(),
@@ -398,7 +427,7 @@ impl BatchSchedulerApp {
 
     /// 要求切換頁籤：若正在群組設定頁且有未儲存的變更，先跳出確認視窗
     pub(super) fn request_nav(&mut self, target: NavTab, cx: &mut Context<Self>) {
-        if self.runner_state.is_running {
+        if self.runner_state.is_running || self.wi_busy {
             return;
         }
         if self.active_tab == NavTab::GroupSetup && self.gs_dirty(cx) {

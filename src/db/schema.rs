@@ -149,6 +149,15 @@ pub fn init_db(conn: &Connection) -> Result<()> {
             rear_work_note TEXT DEFAULT ''
         );
 
+        -- 批次程式寄送執行結果的 EMAIL（key = 批次程式 + 民國年月 YYYMM）
+        CREATE TABLE IF NOT EXISTS email_settings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            program_id INTEGER NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+            ym TEXT NOT NULL,
+            emails TEXT NOT NULL DEFAULT '',
+            UNIQUE(program_id, ym)
+        );
+
         CREATE TABLE IF NOT EXISTS group_item_params (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             group_item_id INTEGER NOT NULL REFERENCES group_items(id) ON DELETE CASCADE,
