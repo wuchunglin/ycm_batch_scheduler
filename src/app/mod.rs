@@ -119,12 +119,21 @@ struct GsItemEdit {
 
 /// 「執行清單」中的一筆批次程式（可調整順序、預計執行時間、前置工作序號、發送mail通知）
 struct ExecEntry {
+    /// 執行清單內每一筆的唯一識別碼（同一個工作代號可重複加入，參數修改以此區分，不可用 program_id）
+    uid: u64,
     program_id: i64,
     /// Some(群組 id)：由群組帶入（群組被刪除時用來一併移除）；None：單獨加入的批次程式
     source_group: Option<i64>,
     time_input: Entity<InputState>,
     link_prev: bool,
     req_email: bool,
+}
+
+/// 產生執行清單項目的唯一識別碼
+pub(crate) fn next_exec_entry_uid() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// 由「自行輸入」自動建立的預設值（名稱以「自訂：」開頭、規則為 CUSTOM_TEMPLATE）
@@ -317,8 +326,9 @@ pub struct BatchSchedulerApp {
     /// exec_param_rows 目前對應的排程日期（roc_date_raw）
     exec_param_date: String,
     exec_param_dirty: bool,
-    /// 手動修改過的參數：(roc_date_raw, program_id, field_id) -> 值
-    exec_param_overrides: HashMap<(String, i64, i64), String>,
+    /// 手動修改過的參數：(roc_date_raw, 執行清單項目 uid, field_id) -> 值
+    /// （以清單項目而非 program_id 區分，同一工作代號出現多次時各自獨立）
+    exec_param_overrides: HashMap<(String, u64, i64), String>,
 
     // --- 網頁匯入 State ---
     /// 系統別（使用者自行輸入，如 BAM）與選填的工作代號模糊查詢

@@ -245,7 +245,7 @@ impl BatchSchedulerApp {
         for e in self.exec_entries.iter() {
             let mut rows = Vec::new();
             for p in self.exec_entry_params(e, &resolver) {
-                let key = (date_key.clone(), e.program_id, p.field_id);
+                let key = (date_key.clone(), e.uid, p.field_id);
                 let init = self
                     .exec_param_overrides
                     .get(&key)
@@ -279,7 +279,7 @@ impl BatchSchedulerApp {
                     continue;
                 }
                 let v = r.input.read(cx).value().to_string();
-                let key = (date.clone(), e.program_id, r.field_id);
+                let key = (date.clone(), e.uid, r.field_id);
                 if v == r.resolved {
                     self.exec_param_overrides.remove(&key);
                 } else {
@@ -419,6 +419,24 @@ impl BatchSchedulerApp {
             }
         }
 
+        // 手動修改的參數：UI 以清單項目 uid 暫存，交給引擎時換成該步驟的順序（step_order），
+        // 讓同一個工作代號出現多次時，每一筆各用各自的參數
+        let uid_to_step: HashMap<u64, i64> = self
+            .exec_entries
+            .iter()
+            .enumerate()
+            .map(|(idx, e)| (e.uid, idx as i64 + 1))
+            .collect();
+        let param_overrides: HashMap<(String, i64, i64), String> = self
+            .exec_param_overrides
+            .iter()
+            .filter_map(|((date, uid, fid), v)| {
+                uid_to_step
+                    .get(uid)
+                    .map(|so| ((date.clone(), *so, *fid), v.clone()))
+            })
+            .collect();
+
         let config = self.build_runner_config(cx);
         let mode_txt = if config.dry_run { "預演" } else { "正式執行" };
         let req = ExecutionRequest {
@@ -434,7 +452,7 @@ impl BatchSchedulerApp {
             steps,
             schedule_dates: dates.clone(),
             custom_vars,
-            param_overrides: self.exec_param_overrides.clone(),
+            param_overrides,
             mail_overrides,
         };
 

@@ -650,7 +650,7 @@ mod win_uia {
         // 才由網頁動態長出來；填寫前先等第一個要填的欄位出現，避免剛開啟表單就找不到。
         let mut first_wait = true;
         for param in &step.params {
-            let key = (sched.roc_date_raw.clone(), step.program.id.unwrap_or(0), param.field_id);
+            let key = (sched.roc_date_raw.clone(), step.item.step_order as i64, param.field_id);
             let val = if let Some(v) = overrides.get(&key) {
                 v.clone()
             } else {

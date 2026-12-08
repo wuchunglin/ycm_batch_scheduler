@@ -86,7 +86,7 @@ pub struct ExecutionRequest {
     pub steps: Vec<ExecutionStepInput>,
     pub schedule_dates: Vec<GeneratedScheduleItem>,
     pub custom_vars: HashMap<String, String>,
-    /// 預覽頁手動修改的參數值：(排程日期 roc_date_raw, program_id, field_id) -> 值
+    /// 預覽頁手動修改的參數值：(排程日期 roc_date_raw, 步驟順序 step_order, field_id) -> 值
     pub param_overrides: HashMap<(String, i64, i64), String>,
     /// 「EMAIL設定」讀到的收件者：(排程日期 roc_date_raw, program_id) -> 以「;」分隔的 EMAIL
     /// （依批次程式工作代號 + 執行日 YYYMM 讀取；沒有的項目維持原本 mail_recipients 的行為）

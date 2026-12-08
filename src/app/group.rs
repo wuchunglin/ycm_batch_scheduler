@@ -330,6 +330,7 @@ impl BatchSchedulerApp {
             }
             let time_input = Self::new_exec_time_input(&it.expect_exe_time, window, cx);
             self.exec_entries.push(ExecEntry {
+                uid: next_exec_entry_uid(),
                 program_id: it.program_id,
                 source_group: Some(gid),
                 time_input,
@@ -367,6 +368,7 @@ impl BatchSchedulerApp {
         }
         let time_input = Self::new_exec_time_input(DEFAULT_EXE_TIME, window, cx);
         self.exec_entries.push(ExecEntry {
+            uid: next_exec_entry_uid(),
             program_id: pid,
             source_group: None,
             time_input,
