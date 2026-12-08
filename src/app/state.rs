@@ -115,6 +115,7 @@ impl BatchSchedulerApp {
             exec_log_scroll: ScrollHandle::new(),
             sx_group_scroll: ScrollHandle::new(),
             sx_prog_scroll: ScrollHandle::new(),
+            sx_source_tab: 0,
             gs_prog_scroll: ScrollHandle::new(),
             wi_system_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("系統別（如 BAM）")),

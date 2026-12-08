@@ -1,10 +1,13 @@
 //! 排程設定及執行畫面
 
-use super::helpers::{drag_handle, drag_over_style, radio_item, DragList, DragRow};
+use super::helpers::{drag_handle, drag_over_style, radio_item, wheel_guard, DragList, DragRow};
 use super::*;
 
+/// 「加入來源」清單（批次程式 / 群組）的最大高度
+const SX_LIST_MAX_H: f32 = 260.;
+
 impl BatchSchedulerApp {
-    /// 排程設定及執行：先顯示群組清單，再顯示批次程式清單與「新增群組」鍵
+    /// 排程設定及執行：加入來源（批次程式 / 群組頁籤）、執行清單、排程條件
     pub(super) fn render_schedule_exec_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let prog_map: HashMap<i64, &Program> = self
             .programs
@@ -24,19 +27,15 @@ impl BatchSchedulerApp {
         };
 
         // ---- 群組清單 ----
-        // 最多顯示約 6 筆，超過用滾輪捲動
+        // 清單高度固定上限，超過用滾輪捲動；捲到頂 / 底時滾輪放行給整個畫面
         let mut group_rows = v_flex()
             .id("sx-group-list")
             .w_full()
-            .max_h(px(360.))
+            .max_h(px(SX_LIST_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&self.sx_group_scroll)
             .gap_2();
-        // 清單本身有捲動範圍時，滾輪只捲清單（到頂 / 到底就停住），不再連動捲整個畫面；
-        // 清單內容沒超出高度時不攔截，滾輪照常捲整個畫面
-        if self.sx_group_scroll.max_offset().height > px(0.) {
-            group_rows = group_rows.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
-        }
+        group_rows = group_rows.on_scroll_wheel(wheel_guard(self.sx_group_scroll.clone()));
         if self.groups.is_empty() {
             group_rows = group_rows.child(
                 div()
@@ -170,17 +169,14 @@ impl BatchSchedulerApp {
         }
 
         // ---- 批次程式清單 ----
-        // 最多顯示約 6 筆，超過用滾輪捲動
         let mut prog_rows = v_flex()
             .id("sx-prog-list")
             .w_full()
-            .max_h(px(200.))
+            .max_h(px(SX_LIST_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&self.sx_prog_scroll)
             .gap_1();
-        if self.sx_prog_scroll.max_offset().height > px(0.) {
-            prog_rows = prog_rows.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
-        }
+        prog_rows = prog_rows.on_scroll_wheel(wheel_guard(self.sx_prog_scroll.clone()));
         if self.programs.is_empty() {
             prog_rows = prog_rows.child(
                 div()
@@ -383,6 +379,32 @@ impl BatchSchedulerApp {
                 .gap_3()
         };
 
+        // 「加入來源」頁籤（0 = 批次程式、1 = 群組）
+        let src_tab = self.sx_source_tab;
+        let source_tab = |id: &'static str, label: String, idx: usize| {
+            let active = src_tab == idx;
+            div()
+                .id(id)
+                .px_4()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(if active { PRIMARY } else { BORDER })
+                .bg(if active { SECONDARY } else { BACKGROUND })
+                .text_size(px(14.))
+                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .cursor_pointer()
+                .hover(|s| s.bg(SECONDARY))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        this.sx_source_tab = idx;
+                        cx.notify();
+                    }),
+                )
+                .child(label)
+        };
+
         v_flex()
             .w_full()
             .items_start()
@@ -402,7 +424,7 @@ impl BatchSchedulerApp {
                         div()
                             .text_sm()
                             .text_color(MUTED_FOREGROUND)
-                            .child("群組清單與批次程式清單：雙擊或按「加入執行清單」加入下方執行清單；按「新增群組」或群組的「設定群組」進入群組設定畫面。"),
+                            .child("在「批次程式」或「群組」頁籤雙擊（或按「加入執行清單」）加入下方執行清單；按「新增群組」或群組的「設定群組」進入群組設定畫面。"),
                     ),
             )
             .child(
@@ -412,12 +434,31 @@ impl BatchSchedulerApp {
                             .w_full()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
+                            .gap_2()
+                            // 頁籤：批次程式 / 群組（一次只顯示一個清單）
                             .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("群組清單（{}）", self.groups.len())),
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(source_tab("sx-src-tab-prog", format!("批次程式（{}）", self.programs.len()), 0))
+                                    .child(source_tab("sx-src-tab-group", format!("群組（{}）", self.groups.len()), 1)),
                             )
-                            .child(
+                            .child(if src_tab == 0 {
+                                Button::new("sx-add-prog")
+                                    .primary()
+                                    .label("加入執行清單")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        match this.exec_pick_program {
+                                            Some(pid) => this.add_exec_program(pid, window, cx),
+                                            None => window.push_notification(
+                                                Notification::warning("請先點選要加入的批次程式（或直接雙擊）"),
+                                                cx,
+                                            ),
+                                        }
+                                    }))
+                                    .into_any_element()
+                            } else {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
@@ -436,49 +477,25 @@ impl BatchSchedulerApp {
                                             })),
                                     )
                                     .child(
-                                Button::new("sx-new-group")
-                                    .primary()
-                                    .label("新增群組")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.selected_group = None;
-                                        this.group_items.clear();
-                                        this.gs_selected_program = None;
-                                        this.active_tab = NavTab::GroupSetup;
-                                        cx.notify();
-                                    })),
-                                    ),
-                            ),
+                                        Button::new("sx-new-group")
+                                            .primary()
+                                            .label("新增群組")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.selected_group = None;
+                                                this.group_items.clear();
+                                                this.gs_selected_program = None;
+                                                this.active_tab = NavTab::GroupSetup;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .into_any_element()
+                            }),
                     )
-                    .child(group_rows),
-            )
-            .child(
-                card()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("批次程式清單（{}）", self.programs.len())),
-                            )
-                            .child(
-                                Button::new("sx-add-prog")
-                                    .primary()
-                                    .label("加入執行清單")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        match this.exec_pick_program {
-                                            Some(pid) => this.add_exec_program(pid, window, cx),
-                                            None => window.push_notification(
-                                                Notification::warning("請先點選要加入的批次程式（或直接雙擊）"),
-                                                cx,
-                                            ),
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(prog_rows),
+                    .child(if src_tab == 0 {
+                        prog_rows.into_any_element()
+                    } else {
+                        group_rows.into_any_element()
+                    }),
             )
             .child(
                 card()

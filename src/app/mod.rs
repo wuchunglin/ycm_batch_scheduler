@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use chrono::Local;
 use gpui::{
-    div, px, AppContext, AsyncApp, AsyncWindowContext, ClickEvent, Context, Entity,
+    div, px, App, AppContext, AsyncApp, AsyncWindowContext, ClickEvent, Context, Entity,
     FocusHandle, FontWeight, InteractiveElement, ScrollHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
+    ScrollWheelEvent, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
     WeakEntity, Window,
 };
 use gpui_component::{
@@ -303,6 +303,8 @@ pub struct BatchSchedulerApp {
     /// 排程設定及執行頁：群組清單 / 批次程式清單的捲動狀態（判斷清單本身能不能捲，避免連動捲動整個畫面）
     sx_group_scroll: ScrollHandle,
     sx_prog_scroll: ScrollHandle,
+    /// 排程設定及執行頁「加入來源」頁籤：0 = 批次程式（預設）、1 = 群組
+    sx_source_tab: usize,
     /// 群組設定頁：「新增批次程式到群組」清單的捲動狀態（清單可捲時滾輪不連動捲整個畫面）
     gs_prog_scroll: ScrollHandle,
     /// 批次程式新增頁：工作代號清單的捲動狀態

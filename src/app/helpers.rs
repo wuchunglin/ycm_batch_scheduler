@@ -403,3 +403,25 @@ pub(super) fn radio_item(
         )
         .child(label.into())
 }
+
+
+/// 清單滾輪守衛：清單還能往滾動方向捲時，滾輪只捲清單（不連動整個畫面）；
+/// 已捲到頂還往上、或到底還往下滾時，不攔截，讓滾輪改捲整個畫面。
+pub(super) fn wheel_guard(
+    handle: ScrollHandle,
+) -> impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static {
+    move |ev, _window, cx| {
+        let max = handle.max_offset().height;
+        if max <= px(0.) {
+            return; // 清單內容沒超出高度：整頁照常捲動
+        }
+        let dy = ev.delta.pixel_delta(px(20.)).y;
+        let off = handle.offset().y; // 0（頂）~ -max（底）
+        let at_top = off >= px(-0.5);
+        let at_bottom = off <= -max + px(0.5);
+        if (dy > px(0.) && at_top) || (dy < px(0.) && at_bottom) {
+            return; // 到頂 / 到底：放行給整個畫面
+        }
+        cx.stop_propagation();
+    }
+}

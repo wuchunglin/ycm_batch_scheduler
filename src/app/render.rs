@@ -50,7 +50,7 @@ impl Render for BatchSchedulerApp {
                                     .child("YCM 共用批次排程自動化執行系統"),
                             )
                             .child(Tag::primary().child("GPUI 通用版"))
-                            .child(Tag::secondary().child("v1.0.0")),
+                            .child(Tag::secondary().child("v1.0.1")),
                     )
                     .child(
                         h_flex()
